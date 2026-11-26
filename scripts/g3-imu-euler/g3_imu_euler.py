@@ -340,7 +340,7 @@ def quaternions_to_euler(quaternions: np.ndarray) -> np.ndarray:
     Convert quaternions to Euler angles in degrees, in Tobii's sign convention.
 
     `q2euler` uses the aerospace ZYX convention, whose raw output is
-        col 0 = roll,  positive = right ear down
+        col 0 = roll,  positive = left ear down
         col 1 = pitch, positive = nose up
         col 2 = yaw,   positive = turning right
 
