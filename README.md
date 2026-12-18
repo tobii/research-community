@@ -38,10 +38,11 @@ This repository helps researchers quickly find tools and scripts across the eye-
 *Official development resources from Tobii. These are not end-user tools, but building blocks used by many tools in this catalogue.*
 
 
-| Resource                                                                  | Type    | Description                                                                                                    |
-| ------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------- |
-| [Tobii Pro Glasses 3 SDK](https://github.com/tobiipro/Tobii.Glasses3.SDK) | 👓 SDK  | Official SDK and examples for accessing Tobii Pro Glasses 3 streams, recordings, and device control.           |
-| [Tobii Pro SDK](https://developer.tobiipro.com/)                          | 🖥️ SDK | Official SDK for accessing Tobii Pro eye-tracker streams, events, and device control in research applications. |
+| Resource                                                                  | Type   | Description                                                                                                                     |
+| ------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| [Tobii Glasses X API](https://github.com/tobii/tobii-glassesx-api)        | 👓 API  | Official application API for streaming Glasses X video and eye tracking data, controlling recordings, and reading device state. |
+| [Tobii Pro Glasses 3 SDK](https://github.com/tobiipro/Tobii.Glasses3.SDK) | 👓 SDK  | Official SDK and examples for accessing Tobii Pro Glasses 3 streams, recordings, and device control.                            |
+| [Tobii Pro SDK](https://developer.tobiipro.com/)                          | 🖥️ SDK | Official SDK for accessing Tobii Pro eye-tracker streams, events, and device control in research applications.                  |
 
 
 ---
