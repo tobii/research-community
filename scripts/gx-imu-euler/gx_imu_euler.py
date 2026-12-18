@@ -75,21 +75,33 @@ STILL_ACC_DRIFT_MPS2 = 0.05
 # Total still time needed before the estimate is trusted.
 STILL_MIN_TOTAL_S = 2.0
 # The still windows must also agree with each other: this share of them has to
-# lie within this distance of their median. A steady turn about the vertical
-# leaves gravity unchanged and passes every test above, but it cannot agree
-# with the windows in which the glasses really were still.
+# lie within this distance of their median, and those that do not must add up
+# to less than STILL_MIN_TOTAL_S. A steady turn about the vertical leaves
+# gravity unchanged and passes every test above, but it cannot agree with the
+# windows in which the glasses really were still. Two groups of still windows
+# that each last long enough to be an estimate leave no way to tell which one
+# is the offset, so nothing is removed then.
 STILL_AGREE_DEG_S = 0.5
 STILL_AGREE_SHARE = 0.8
 # An offset larger than this is worth telling the user about.
 GYRO_BIAS_NOTE_DEG_S = 1.0
 
-# --check names a winner only when the modes differ by more than this. Below
-# it the difference is noise in the score, not evidence about the magnetometer.
+# --check names a winner only when it beats the runner-up by more than this.
+# Below it the difference is noise in the score, not evidence about the
+# magnetometer.
 CHECK_MARGIN_DEG = 1.0
 
 # Earth's magnetic field strength, for the sanity check on the magnetometer.
 EARTH_FIELD_MIN_UT = 25.0
 EARTH_FIELD_MAX_UT = 65.0
+
+# --hard-iron auto fits a sphere to the magnetometer samples. The fit is only
+# determined when the samples spread in all three directions, which takes
+# rotation about more than one axis: turning the head left and right alone
+# traces a flat circle, and a flat circle fits spheres of any size. The samples
+# must spread by at least this much (standard deviation) in their narrowest
+# direction, about a tenth of Earth's field, for the fit to be used.
+HARD_IRON_MIN_SPREAD_UT = 5.0
 
 
 # ============================ Protobuf reader ============================
@@ -287,7 +299,7 @@ def read_gx_collecting_started(path: pathlib.Path) -> int | None:
 
 
 def load_gx_imu(
-    path: pathlib.Path, report=print
+    path: pathlib.Path, report=print, read_magnetometer: bool = True
 ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """
     Parse the IMU files of a Glasses X recording.
@@ -305,13 +317,17 @@ def load_gx_imu(
     event, which is the start of the scene video. The application starts the
     IMU slightly before the video, so the first few samples come out negative.
 
+    With *read_magnetometer* false the magnetometer file is not opened and the
+    magnetometer comes back empty, so a damaged magnetometer file does not stop
+    a run that would ignore it anyway.
+
     Returns a dict of sensor name -> (times, (N, 3) vectors).
     """
     folder = path.parent
     imu_us, (acc, gyro) = read_gx_vectors(path, (GX_ACCELERATION_MPS2, GX_GYRO_RADPS))
 
     mag_path = folder / GX_MAGNETOMETER_FILE
-    if mag_path.exists():
+    if read_magnetometer and mag_path.exists():
         mag_us, (mag,) = read_gx_vectors(mag_path, (GX_MAGNETIC_FIELD_UT,))
     else:
         mag_us, mag = np.empty(0, dtype=np.int64), np.empty((0, 3))
@@ -402,7 +418,7 @@ def apply_orientation(
     return np.column_stack([column(c) for c in orient_str])
 
 
-def fit_hard_iron(mag: np.ndarray) -> tuple[np.ndarray, float, float]:
+def fit_hard_iron(mag: np.ndarray) -> tuple[np.ndarray, float, float, float]:
     """
     Least-squares sphere fit to estimate a constant magnetometer offset.
 
@@ -414,17 +430,26 @@ def fit_hard_iron(mag: np.ndarray) -> tuple[np.ndarray, float, float]:
     Expanding |m - h|^2 = r^2 gives 2.m.h + (r^2 - |h|^2) = |m|^2, which is
     linear in the four unknowns (h, r^2 - |h|^2).
 
-    Returns (offset, radius, residual_std). A fit is only trustworthy when the
-    recording actually rotates through a good part of the sphere; residual_std
-    is the diagnostic for that, and the caller should report it.
+    Returns (offset, radius, residual_std, spread).
+
+    The fit is only determined when the samples cover the sphere in all three
+    directions. Samples from rotation about a single axis lie on a flat circle,
+    which fits spheres of any size: the solver then returns one of them, with a
+    small residual and a plausible radius, and an offset that is wrong. The
+    residual therefore says nothing about whether the fit can be trusted.
+    *spread* does: it is the standard deviation of the samples along their
+    narrowest direction, and the caller must not use the offset when it is
+    below HARD_IRON_MIN_SPREAD_UT.
     """
     design = np.hstack([2.0 * mag, np.ones((len(mag), 1))])
     target = (mag**2).sum(axis=1)
     solution, *_ = np.linalg.lstsq(design, target, rcond=None)
     offset = solution[:3]
-    radius = float(np.sqrt(solution[3] + (offset**2).sum()))
+    radius = float(np.sqrt(max(solution[3] + (offset**2).sum(), 0.0)))
     residual_std = float(np.linalg.norm(mag - offset, axis=1).std())
-    return offset, radius, residual_std
+    singular = np.linalg.svd(mag - mag.mean(axis=0), compute_uv=False)
+    spread = float(singular[-1] / np.sqrt(len(mag)))
+    return offset, radius, residual_std, spread
 
 
 def estimate_gyro_bias(
@@ -447,8 +472,12 @@ def estimate_gyro_bias(
     A rotation at a perfectly even rate about the vertical looks exactly like
     an offset in a single window. The estimate is therefore refused unless the
     still windows agree with each other, which they do not when only some of
-    them are turning. A recording that turns evenly from start to end cannot be
-    told from an offset at all; no real head or hand moves that evenly.
+    them are turning. A few stray windows are tolerated, but not a second group
+    long enough to be an estimate of its own: with an even turn in one part of
+    the recording and real stillness in another, nothing in the data says which
+    of the two is the offset. A recording that turns evenly from start to end
+    cannot be told from an offset at all; no real head or hand moves that
+    evenly.
 
     Returns (offset in rad/s, seconds of still data used), or None when the
     recording has less than STILL_MIN_TOTAL_S of still data or its still
@@ -477,6 +506,8 @@ def estimate_gyro_bias(
     agree = distance < STILL_AGREE_DEG_S
     if agree.mean() < STILL_AGREE_SHARE:
         return None
+    if (~agree).sum() * window / rate_hz >= STILL_MIN_TOTAL_S:
+        return None
     still_seconds = float(agree.sum() * window / rate_hz)
     if still_seconds < STILL_MIN_TOTAL_S:
         return None
@@ -498,9 +529,9 @@ def correct_gyro_bias(
         if mode == "auto":
             report(
                 "  gyroscope offset: not removed; the recording has less than "
-                f"{STILL_MIN_TOTAL_S:.0f} s where the glasses are clearly still. "
-                "Leave them lying on a table for a few seconds during the "
-                "recording."
+                f"{STILL_MIN_TOTAL_S:.0f} s where the glasses are clearly still, "
+                "or its still parts disagree with each other. Leave the glasses "
+                "lying on a table for a few seconds during the recording."
             )
         return gyro
     offset, still_seconds = estimate
@@ -697,7 +728,17 @@ def prepare_magnetometer(
     report(f"  magnetometer: {len(mag)} samples, mean |B| = {field:.1f} uT")
 
     if hard_iron == "auto":
-        offset, radius, residual = fit_hard_iron(mag)
+        offset, radius, residual, spread = fit_hard_iron(mag)
+        if spread < HARD_IRON_MIN_SPREAD_UT:
+            raise SystemExit(
+                "--hard-iron auto: the magnetometer offset cannot be determined "
+                "from this recording. That takes rotation about more than one "
+                "axis, for example turning and also nodding or tilting; here "
+                f"the samples spread only {spread:.1f} uT in their narrowest "
+                f"direction and {HARD_IRON_MIN_SPREAD_UT:.0f} uT is needed. "
+                "Use --no-mag, or leave out --hard-iron to use the magnetometer "
+                "as recorded."
+            )
         report(
             f"  hard-iron fit: offset {np.round(offset, 1)} uT, "
             f"field {radius:.1f} uT, residual sigma {residual:.1f} uT"
@@ -872,19 +913,29 @@ def compare_magnetometer_modes(
                 apply_orientation(align_magnetometer(gyro_times, mag_times, mag)),
             )
         )
-        offset, radius, residual = fit_hard_iron(mag)
-        candidates.append(
-            (
-                "--hard-iron auto",
-                apply_orientation(
-                    align_magnetometer(gyro_times, mag_times, mag - offset)
-                ),
+        offset, radius, residual, spread = fit_hard_iron(mag)
+        if spread < HARD_IRON_MIN_SPREAD_UT:
+            print(
+                "  --hard-iron auto is left out: the magnetometer offset cannot "
+                "be determined from this recording.\n"
+                "  That takes rotation about more than one axis; the samples "
+                f"spread only {spread:.1f} uT in their\n"
+                f"  narrowest direction and {HARD_IRON_MIN_SPREAD_UT:.0f} uT is "
+                "needed."
             )
-        )
-        print(
-            f"  hard-iron fit: offset {np.round(offset, 1)} uT, field {radius:.1f} uT, "
-            f"residual sigma {residual:.1f} uT"
-        )
+        else:
+            candidates.append(
+                (
+                    "--hard-iron auto",
+                    apply_orientation(
+                        align_magnetometer(gyro_times, mag_times, mag - offset)
+                    ),
+                )
+            )
+            print(
+                f"  hard-iron fit: offset {np.round(offset, 1)} uT, "
+                f"field {radius:.1f} uT, residual sigma {residual:.1f} uT"
+            )
 
     print("\n=== magnetometer mode comparison ===")
     print("Tilt error is the angle between the filter's attitude and measured")
@@ -904,29 +955,39 @@ def compare_magnetometer_modes(
         )
         scores.append((stats["mean"], name))
 
-    if scores:
-        scores.sort()
-        best_score, best_name = scores[0]
-        worst_score = scores[-1][0]
-        if worst_score - best_score < CHECK_MARGIN_DEG:
+    if len(scores) < 2:
+        return
+    scores.sort()
+    best_score, best_name = scores[0]
+    # The winner has to beat the runner-up, not just the worst mode: two modes
+    # that score alike are not told apart by a third that scores badly.
+    tied = [name for score, name in scores if score - best_score < CHECK_MARGIN_DEG]
+    worse = [name for _, name in scores if name not in tied]
+    if len(tied) == len(scores):
+        print(
+            f"\n  no clear difference: the modes are within "
+            f"{CHECK_MARGIN_DEG:.0f} degree of each other.\n"
+            "  This check scores roll and pitch only, so it cannot choose\n"
+            "  between them here."
+        )
+    elif len(tied) > 1:
+        print(
+            f"\n  no clear winner: {' and '.join(tied)} are within "
+            f"{CHECK_MARGIN_DEG:.0f} degree of each other.\n"
+            f"  Clearly worse on this recording: {' and '.join(worse)}.\n"
+            "  This check scores roll and pitch only, so it cannot choose\n"
+            "  between the modes that score alike."
+        )
+    else:
+        print(f"\n  best on this recording: {best_name} ({best_score:.2f} deg mean)")
+        if best_name == "--no-mag":
             print(
-                f"\n  no clear difference: the modes are within "
-                f"{CHECK_MARGIN_DEG:.0f} degree of each other.\n"
-                "  This check scores roll and pitch only, so it cannot choose\n"
-                "  between them here."
+                "  The magnetometer is making the attitude worse, not better.\n"
+                "  Its values are not calibrated, and indoors steel and motors\n"
+                "  distort the local field. Roll and pitch stay absolute\n"
+                "  without it; only yaw becomes relative to the recording\n"
+                "  start, and drifts with the gyroscope offset."
             )
-        else:
-            print(
-                f"\n  best on this recording: {best_name} ({best_score:.2f} deg mean)"
-            )
-            if best_name == "--no-mag":
-                print(
-                    "  The magnetometer is making the attitude worse, not better.\n"
-                    "  Its values are not calibrated, and indoors steel and motors\n"
-                    "  distort the local field. Roll and pitch stay absolute\n"
-                    "  without it; only yaw becomes relative to the recording\n"
-                    "  start, and drifts with the gyroscope offset."
-                )
 
 
 # Decimal places for JSON values. Six is a micro-degree, which is orders of
@@ -1067,7 +1128,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     print(f"reading {imu_path}")
 
-    streams = load_gx_imu(imu_path)
+    # --no-mag does not need the magnetometer file, so it is not read: the
+    # accelerometer and gyroscope are usable even when that file is damaged.
+    streams = load_gx_imu(imu_path, read_magnetometer=args.check or not args.no_mag)
 
     if args.check:
         compare_magnetometer_modes(streams, gyro_bias=args.gyro_bias)

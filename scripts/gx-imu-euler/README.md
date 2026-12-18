@@ -149,10 +149,18 @@ Run `--check` first: it runs all three modes (`--no-mag`, the raw magnetometer,
 and `--hard-iron auto`) and scores each against gravity, over the samples where
 the head is not accelerating. Lower is better. It scores roll and pitch only; it
 cannot score yaw, because nothing in the recording observes absolute heading
-except the magnetometer being tested. When the modes score within a degree of
-each other it names no winner: the magnetometer is then not disturbing roll and
+except the magnetometer being tested. It names a winner only when one mode
+beats the next best by more than a degree. Modes that score within a degree of
+each other are not told apart: the magnetometer is then not disturbing roll and
 pitch, and the check has nothing to say about yaw. Add `--gyro-bias auto` to
 compare the modes with the gyroscope offset removed.
+
+`--hard-iron auto` estimates the magnetometer offset from the recording itself,
+and that only works when the head rotates about more than one axis, for example
+turning and also nodding or tilting. Turning left and right alone does not
+determine the offset. The script measures whether the recording has enough
+rotation; when it does not, `--hard-iron auto` stops with a message and
+`--check` leaves that mode out.
 
 ## The gyroscope offset
 
@@ -173,7 +181,10 @@ gyroscope offset: removed [1.82, -2.41, 0.37] deg/s (measured over 18 s of still
 It needs at least two seconds in which the glasses do not move. A head is rarely
 that still, so the reliable way is to **leave the glasses lying on a table for a
 few seconds during the recording**, at the start or the end. If no still stretch
-is found, nothing is removed and the script says so.
+is found, nothing is removed and the script says so. The same happens when the
+still stretches disagree with each other, for example when part of the
+recording is a slow, even turn: the script then cannot tell which stretch shows
+the offset.
 
 The option is off by default, so the default output uses the sensor data exactly
 as recorded. Without it the script still measures the offset when it can, and
