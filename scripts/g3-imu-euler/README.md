@@ -104,7 +104,7 @@ gravity on +Y.
 
 | Angle | Positive means | Range |
 | :-- | :-- | :-- |
-| `roll` | Right ear down | ±180° |
+| `roll` | Left ear down | ±180° |
 | `pitch` | Looking **down** | ±90° |
 | `yaw` | Turning **left** | unwrapped, accumulates past ±180° |
 
